@@ -12,7 +12,6 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     DEFAULT_BRAND,
@@ -21,7 +20,7 @@ from .const import (
     TYPE_CAMERA_ARMED,
     TYPE_MOTION_DETECTED,
 )
-from .coordinator import BlinkConfigEntry, BlinkUpdateCoordinator
+from .coordinator import BlinkConfigEntry, BlinkSyncModuleEntity, BlinkUpdateCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -61,7 +60,7 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class BlinkBinarySensor(CoordinatorEntity[BlinkUpdateCoordinator], BinarySensorEntity):
+class BlinkBinarySensor(BlinkSyncModuleEntity, BinarySensorEntity):
     """Representation of a Blink binary sensor."""
 
     _attr_has_entity_name = True
@@ -73,9 +72,9 @@ class BlinkBinarySensor(CoordinatorEntity[BlinkUpdateCoordinator], BinarySensorE
         description: BinarySensorEntityDescription,
     ) -> None:
         """Initialize the sensor."""
-        super().__init__(coordinator)
         self.entity_description = description
         self._camera = coordinator.api.cameras[camera]
+        super().__init__(coordinator, self._camera.sync)
         serial = self._camera.serial
         self._attr_unique_id = f"{serial}-{description.key}"
         self._attr_device_info = DeviceInfo(

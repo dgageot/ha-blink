@@ -75,32 +75,20 @@ async def test_unknown_arm_state_is_not_reported_as_disarmed(
     assert hass.states.get(ENTITY_ID).state == STATE_UNKNOWN
 
 
-async def test_unavailable_sync_module_state_is_unknown(
+async def test_unavailable_sync_module(
     hass: HomeAssistant,
     mock_blink_api: MagicMock,
     mock_blink_auth_api: MagicMock,
     mock_config_entry: MockConfigEntry,
     sync_module: MagicMock,
 ) -> None:
-    """A sync module that failed to update stays controllable.
-
-    Home Assistant drops unavailable entities from service calls, so the panel
-    must not go unavailable on a failed read or the user could no longer
-    arm/disarm it.
-    """
+    """A sync module that failed to update is reported unavailable."""
     sync_module.arm = None
     sync_module.available = False
 
     await _setup(hass, mock_config_entry)
 
-    state = hass.states.get(ENTITY_ID)
-    assert state.state == STATE_UNKNOWN
-    assert state.state != STATE_UNAVAILABLE
-
-    await hass.services.async_call(
-        ALARM_DOMAIN, SERVICE_ALARM_ARM_AWAY, {ATTR_ENTITY_ID: ENTITY_ID}, blocking=True
-    )
-    sync_module.async_arm.assert_awaited_once_with(True)
+    assert hass.states.get(ENTITY_ID).state == STATE_UNAVAILABLE
 
 
 @pytest.mark.parametrize(

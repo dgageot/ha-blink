@@ -17,10 +17,9 @@ from homeassistant.exceptions import (
 )
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DEFAULT_BRAND, DOMAIN
-from .coordinator import BlinkConfigEntry, BlinkUpdateCoordinator
+from .coordinator import BlinkConfigEntry, BlinkSyncModuleEntity, BlinkUpdateCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,7 +42,7 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class BlinkCamera(CoordinatorEntity[BlinkUpdateCoordinator], Camera):
+class BlinkCamera(BlinkSyncModuleEntity, Camera):
     """An implementation of a Blink Camera."""
 
     _attr_has_entity_name = True
@@ -53,7 +52,7 @@ class BlinkCamera(CoordinatorEntity[BlinkUpdateCoordinator], Camera):
         self, coordinator: BlinkUpdateCoordinator, name, camera: BlinkCameraAPI
     ) -> None:
         """Initialize a camera."""
-        super().__init__(coordinator)
+        super().__init__(coordinator, camera.sync)
         Camera.__init__(self)
         self._camera = camera
         self._attr_unique_id = f"{camera.serial}-camera"  # pylint: disable=home-assistant-entity-unique-id-redundant-platform

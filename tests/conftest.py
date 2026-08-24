@@ -84,6 +84,7 @@ def sync_module(camera) -> MagicMock:
     mock_sync.cameras = {camera.name: camera}
     mock_sync.attributes = dict(SYNC_MODULE_ATTRIBUTES)
     mock_sync.async_arm = AsyncMock(return_value=True)
+    camera.sync = mock_sync
     return mock_sync
 
 

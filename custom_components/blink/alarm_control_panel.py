@@ -16,10 +16,9 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_call_later
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DEFAULT_ATTRIBUTION, DEFAULT_BRAND, DOMAIN
-from .coordinator import BlinkConfigEntry, BlinkUpdateCoordinator
+from .coordinator import BlinkConfigEntry, BlinkSyncModuleEntity, BlinkUpdateCoordinator
 from .helpers import OptimisticValue
 
 _LOGGER = logging.getLogger(__name__)
@@ -56,9 +55,7 @@ async def async_setup_entry(
     async_add_entities(sync_modules)
 
 
-class BlinkSyncModuleHA(
-    CoordinatorEntity[BlinkUpdateCoordinator], AlarmControlPanelEntity
-):
+class BlinkSyncModuleHA(BlinkSyncModuleEntity, AlarmControlPanelEntity):
     """Representation of a Blink Alarm Control Panel."""
 
     _attr_attribution = DEFAULT_ATTRIBUTION
@@ -71,7 +68,7 @@ class BlinkSyncModuleHA(
         self, coordinator: BlinkUpdateCoordinator, name: str, sync: BlinkSyncModule
     ) -> None:
         """Initialize the alarm control panel."""
-        super().__init__(coordinator)
+        super().__init__(coordinator, sync)
         self.api: Blink = coordinator.api
         self.sync = sync
         self._requested_arm = OptimisticValue()

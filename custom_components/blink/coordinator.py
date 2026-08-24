@@ -6,7 +6,7 @@ from typing import Any, override
 
 from aiohttp import ClientError
 from blinkpy.auth import BlinkTwoFARequiredError, UnauthorizedError
-from blinkpy.blinkpy import Blink
+from blinkpy.blinkpy import Blink, BlinkSyncModule
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -15,7 +15,10 @@ from homeassistant.exceptions import (
     ConfigEntryError,
     ConfigEntryNotReady,
 )
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.helpers.update_coordinator import (
+    CoordinatorEntity,
+    DataUpdateCoordinator,
+)
 
 from .const import DEFAULT_SCAN_INTERVAL, DOMAIN
 
@@ -68,3 +71,20 @@ class BlinkUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return await self.api.refresh(force=True)
         except UnauthorizedError as ex:
             raise ConfigEntryAuthFailed("Blink API authorization failed") from ex
+
+
+class BlinkSyncModuleEntity(CoordinatorEntity[BlinkUpdateCoordinator]):
+    """Entity whose availability depends on one Blink sync module."""
+
+    def __init__(
+        self, coordinator: BlinkUpdateCoordinator, sync_module: BlinkSyncModule
+    ) -> None:
+        """Initialize the entity."""
+        super().__init__(coordinator)
+        self._sync_module = sync_module
+
+    @property
+    @override
+    def available(self) -> bool:
+        """Return whether both the account and sync module updated successfully."""
+        return super().available and self._sync_module.available

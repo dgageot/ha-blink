@@ -14,10 +14,9 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_call_later
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DEFAULT_BRAND, DOMAIN, TYPE_CAMERA_ARMED
-from .coordinator import BlinkConfigEntry, BlinkUpdateCoordinator
+from .coordinator import BlinkConfigEntry, BlinkSyncModuleEntity, BlinkUpdateCoordinator
 from .helpers import OptimisticValue
 
 # Give the Blink cloud a moment to publish the new state before confirming it.
@@ -47,7 +46,7 @@ async def async_setup_entry(
     )
 
 
-class BlinkSwitch(CoordinatorEntity[BlinkUpdateCoordinator], SwitchEntity):
+class BlinkSwitch(BlinkSyncModuleEntity, SwitchEntity):
     """Representation of a Blink motion detection switch."""
 
     _attr_has_entity_name = True
@@ -59,8 +58,8 @@ class BlinkSwitch(CoordinatorEntity[BlinkUpdateCoordinator], SwitchEntity):
         description: SwitchEntityDescription,
     ) -> None:
         """Initialize the switch."""
-        super().__init__(coordinator)
         self._camera = coordinator.api.cameras[camera]
+        super().__init__(coordinator, self._camera.sync)
         self.entity_description = description
         self._requested_motion = OptimisticValue()
         self._cancel_confirm: CALLBACK_TYPE | None = None
