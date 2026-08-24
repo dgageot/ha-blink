@@ -19,14 +19,15 @@
       "macaddress": "20A171*"
     }
   ],
-  "documentation": "https://www.home-assistant.io/integrations/blink",
+  "documentation": "https://github.com/dgageot/ha-blink",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/dgageot/ha-blink/issues",
   "loggers": [
     "blinkpy"
   ],
   "requirements": [
     "blinkpy==0.25.9"
   ],
-  "version": "0.25.9+arm-auth-fix.1"
+  "version": "0.25.9+arm-auth-fix.2"
 }
