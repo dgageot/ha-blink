@@ -1,0 +1,14 @@
+target-version = "py314"
+
+[lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RET", "RUF"]
+
+# Mirror Home Assistant core's import style so the files under
+# custom_components/blink stay byte-identical to the ones upstream and remain
+# easy to diff and re-sync.
+[lint.isort]
+force-sort-within-sections = true
+known-first-party = ["homeassistant"]
+known-local-folder = ["custom_components"]
+combine-as-imports = true
+split-on-trailing-comma = false
