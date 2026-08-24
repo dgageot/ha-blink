@@ -1,5 +1,6 @@
 """Test the Blink init."""
 
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 from aiohttp import ClientError
@@ -8,10 +9,11 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_SCAN_INTERVAL
 from homeassistant.core import HomeAssistant
 
 from .conftest import HARDWARE_ID
-from custom_components.blink.const import DOMAIN
+from custom_components.blink.const import DEFAULT_SCAN_INTERVAL, DOMAIN
 from custom_components.blink.helpers import is_valid_hardware_id
 from custom_components.blink.services import SERVICE_SAVE_VIDEO
 
@@ -76,6 +78,43 @@ async def test_unload_entry(
     assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
     assert mock_config_entry.state is ConfigEntryState.NOT_LOADED
     assert hass.services.has_service(DOMAIN, SERVICE_SAVE_VIDEO)
+
+
+async def test_scan_interval_controls_coordinator_polling(
+    hass: HomeAssistant,
+    mock_blink_api: MagicMock,
+    mock_blink_auth_api: MagicMock,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """The scan interval option controls both HA and blinkpy polling."""
+    mock_config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        mock_config_entry, options={CONF_SCAN_INTERVAL: 60}
+    )
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = mock_config_entry.runtime_data
+    assert coordinator.update_interval == timedelta(seconds=60)
+    assert mock_blink_api.refresh_rate == 60
+
+
+async def test_default_scan_interval_is_unchanged(
+    hass: HomeAssistant,
+    mock_blink_api: MagicMock,
+    mock_blink_auth_api: MagicMock,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """The default scan interval remains five minutes."""
+    mock_config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = mock_config_entry.runtime_data
+    assert coordinator.update_interval == timedelta(seconds=DEFAULT_SCAN_INTERVAL)
+    assert DEFAULT_SCAN_INTERVAL == 300
 
 
 async def test_migrate_V0(

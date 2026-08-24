@@ -82,8 +82,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: BlinkConfigEntry) -> boo
         session=session,
         callback=lambda: _async_update_entry_data(hass, entry, blink),
     )
-    blink.refresh_rate = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
-    coordinator = BlinkUpdateCoordinator(hass, entry, blink)
+    scan_interval = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+    blink.refresh_rate = scan_interval
+    coordinator = BlinkUpdateCoordinator(hass, entry, blink, scan_interval)
 
     await coordinator.async_config_entry_first_refresh()
 
