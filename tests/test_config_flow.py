@@ -279,3 +279,18 @@ async def test_reauth_shows_user_step(hass: HomeAssistant) -> None:
     result = await mock_entry.start_reauth_flow(hass)
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "reauth_confirm"
+
+
+async def test_account_already_configured(hass: HomeAssistant) -> None:
+    """The same account twice says so, instead of an unknown error."""
+    MockConfigEntry(domain=DOMAIN, unique_id="blink@example.com").add_to_hass(hass)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+
+    result2 = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"username": "blink@example.com", "password": "example"}
+    )
+
+    assert result2["type"] is FlowResultType.ABORT
+    assert result2["reason"] == "already_configured"

@@ -1,7 +1,8 @@
 # Blink for Home Assistant (auth and arm state fixes)
 
 Drop-in replacement for the built-in `blink` integration, fixing two bugs that
-are present in Home Assistant core up to and including 2026.8.
+are present in Home Assistant core 2026.8. Later core fixes are merged in as well, up to
+2026.12.
 
 It keeps the `blink` domain, so it overrides the built-in integration and your
 existing config entry, devices and entity IDs keep working. Nothing to re-add.
@@ -28,9 +29,15 @@ refresh a few seconds later, after which Blink is authoritative again.
 The per-camera motion detection switch had the same two problems and got the
 same treatment.
 
+**Tokens lost on restart.** Only the first token refresh was saved. Every one is now,
+including the one made while starting.
+
+**Clips downloaded again on every poll.** Cached clips and thumbnails are only fetched
+again when they change.
+
 ## Requirements
 
-Home Assistant 2026.2 or newer.
+Home Assistant 2026.8 or newer.
 
 ## Install
 
@@ -46,7 +53,9 @@ changes to a stable UUID. It should not ask again after that.
 ## Reverting
 
 Remove `<config>/custom_components/blink` and restart. The built-in integration
-takes over again.
+takes over again. Since version 0.26.2 the stored configuration uses the same version
+number as Home Assistant 2026.10 and newer, so go back to one of those: older versions,
+including older versions of this repository, refuse to load it.
 
 ## Tests
 

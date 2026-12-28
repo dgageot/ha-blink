@@ -14,8 +14,10 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_SCAN_INTERVAL
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 
 from .conftest import HARDWARE_ID
+from custom_components.blink import async_remove_config_entry_device
 from custom_components.blink.const import DEFAULT_SCAN_INTERVAL, DOMAIN
 from custom_components.blink.helpers import is_valid_hardware_id
 from custom_components.blink.services import SERVICE_SAVE_VIDEO
@@ -159,13 +161,13 @@ async def test_migrate(
     assert entry.state is ConfigEntryState.MIGRATION_ERROR
 
 
-async def test_migrate_v3_to_v4(
+async def test_migrate_v3_to_v5(
     hass: HomeAssistant,
     mock_blink_api: MagicMock,
     mock_blink_auth_api: MagicMock,
     mock_config_entry: MockConfigEntry,
 ) -> None:
-    """Test migration from version 3 to 4 drops the legacy non-UUID device_id."""
+    """Test migration from version 3 to 5 drops the legacy non-UUID device_id."""
     mock_config_entry.add_to_hass(hass)
 
     data = {**mock_config_entry.data}
@@ -181,9 +183,56 @@ async def test_migrate_v3_to_v4(
     await hass.async_block_till_done()
     entry = hass.config_entries.async_get_entry(mock_config_entry.entry_id)
     assert entry.state is ConfigEntryState.LOADED
-    assert entry.version == 4
+    assert entry.version == 5
     assert "device_id" not in entry.data
     assert is_valid_hardware_id(entry.data["hardware_id"])
+
+
+async def test_migrate_v4_keeps_the_login(
+    hass: HomeAssistant,
+    mock_blink_api: MagicMock,
+    mock_blink_auth_api: MagicMock,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Moving to version 5 must not cost a new 2FA code."""
+    mock_config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(mock_config_entry, version=4)
+    before = dict(mock_config_entry.data)
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert mock_config_entry.version == 5
+    assert dict(mock_config_entry.data) == before
+    assert not hass.config_entries.flow.async_progress()
+
+
+async def test_only_devices_gone_from_the_account_can_be_removed(
+    hass: HomeAssistant,
+    device_registry: dr.DeviceRegistry,
+    mock_blink_api: MagicMock,
+    mock_blink_auth_api: MagicMock,
+    mock_config_entry: MockConfigEntry,
+    camera: MagicMock,
+    sync_module: MagicMock,
+) -> None:
+    """A device still on the account stays, one that left it can go."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    for serial, removable in (
+        (camera.serial, False),
+        (sync_module.serial, False),
+        ("sold", True),
+    ):
+        device = device_registry.async_get_or_create(
+            config_entry_id=mock_config_entry.entry_id, identifiers={(DOMAIN, serial)}
+        )
+        assert (
+            await async_remove_config_entry_device(hass, mock_config_entry, device)
+            is removable
+        )
 
 
 async def test_invalid_hardware_id_is_replaced_and_persisted(

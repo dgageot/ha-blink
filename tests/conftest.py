@@ -138,5 +138,5 @@ def mock_config_fixture():
             "account_id": 654321,
         },
         entry_id=str(uuid4()),
-        version=4,
+        version=5,
     )

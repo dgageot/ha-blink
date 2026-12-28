@@ -10,7 +10,7 @@ from blinkpy.blinkpy import Blink
 from homeassistant.components import persistent_notification
 from homeassistant.const import CONF_SCAN_INTERVAL
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
@@ -51,12 +51,13 @@ async def async_migrate_entry(hass: HomeAssistant, entry: BlinkConfigEntry) -> b
     if entry.version == 2:
         await _reauth_flow_wrapper(hass, entry, data)
         return False
-    if entry.version == 3:
-        # blinkpy 0.25.x OAuth2 uses hardware_id and only accepts UUIDs. Drop the
-        # legacy device_id value (historically the literal "Home Assistant") so a
-        # valid one gets generated and stored on setup.
+    if entry.version in (3, 4):
+        # Version 5 is what the built-in integration uses, so that an entry can move
+        # between the two. BlinkPy only accepts a UUID as hardware_id: drop the legacy
+        # device_id (historically the literal "Home Assistant") so that a valid one
+        # gets generated and stored on setup.
         data.pop("device_id", None)
-        hass.config_entries.async_update_entry(entry, data=data, version=4)
+        hass.config_entries.async_update_entry(entry, data=data, version=5)
         return True
     return True
 
@@ -143,3 +144,17 @@ def _async_import_options_from_data_if_missing(
 async def async_unload_entry(hass: HomeAssistant, entry: BlinkConfigEntry) -> bool:
     """Unload Blink entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: BlinkConfigEntry, device_entry: dr.DeviceEntry
+) -> bool:
+    """Allow removal of a device that is no longer on the Blink account."""
+    blink = entry.runtime_data.api
+    serials = {camera.serial for camera in blink.cameras.values()} | {
+        sync_module.serial for sync_module in blink.sync.values()
+    }
+    return not any(
+        identifier[0] == DOMAIN and identifier[1] in serials
+        for identifier in device_entry.identifiers
+    )

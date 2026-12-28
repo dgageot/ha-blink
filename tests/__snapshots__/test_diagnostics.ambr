@@ -56,7 +56,7 @@
       ]),
       'title': 'Mock Title',
       'unique_id': None,
-      'version': 4,
+      'version': 5,
     }),
   })
 # ---

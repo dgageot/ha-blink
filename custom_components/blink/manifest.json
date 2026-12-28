@@ -1,6 +1,9 @@
 {
   "domain": "blink",
   "name": "Blink",
+  "categories": [
+    "security_safety.cameras"
+  ],
   "codeowners": [
     "@fronzbot"
   ],
@@ -27,7 +30,7 @@
     "blinkpy"
   ],
   "requirements": [
-    "blinkpy==0.25.9"
+    "blinkpy==0.26.2"
   ],
-  "version": "0.25.9+arm-auth-fix.2"
+  "version": "0.26.2+arm-auth-fix.1"
 }
