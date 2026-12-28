@@ -35,7 +35,7 @@ async def test_entities_expose_sync_module_refresh_failure_and_recovery(
         for entity_id in AFFECTED_ENTITIES
     )
 
-    async def fail_sync_refresh(force: bool) -> bool:
+    async def fail_sync_refresh() -> bool:
         sync_module.available = False
         return True
 
@@ -51,7 +51,7 @@ async def test_entities_expose_sync_module_refresh_failure_and_recovery(
         for entity_id in AFFECTED_ENTITIES
     )
 
-    async def recover_sync_refresh(force: bool) -> bool:
+    async def recover_sync_refresh() -> bool:
         sync_module.available = True
         return True
 

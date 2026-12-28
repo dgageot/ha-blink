@@ -83,10 +83,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: BlinkConfigEntry) -> boo
         callback=lambda: _async_update_entry_data(hass, entry, blink),
     )
     scan_interval = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
-    blink.refresh_rate = scan_interval
+    # The coordinator alone sets the pace. BlinkPy would otherwise skip a refresh that
+    # comes too soon, like the one that confirms an arm command seconds after a poll.
+    blink.refresh_rate = 0
     coordinator = BlinkUpdateCoordinator(hass, entry, blink, scan_interval)
 
-    await coordinator.async_config_entry_first_refresh()
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    finally:
+        # Auth.startup() renews the token without invoking the callback. Store it even
+        # when the setup fails later on: the retry must not reuse the previous token.
+        _async_update_entry_data(hass, entry, blink)
 
     entry.runtime_data = coordinator
 
@@ -100,7 +107,10 @@ def _async_update_entry_data(
     hass: HomeAssistant, entry: BlinkConfigEntry, blink: Blink
 ) -> None:
     """Update the config entry data after token refresh."""
-    hass.config_entries.async_update_entry(entry, data=blink.auth.login_attributes)
+    # A copy, BlinkPy changes the dict it returns in place on every refresh
+    hass.config_entries.async_update_entry(
+        entry, data=dict(blink.auth.login_attributes)
+    )
 
 
 @callback

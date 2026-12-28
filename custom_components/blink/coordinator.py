@@ -68,7 +68,9 @@ class BlinkUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _async_update_data(self) -> dict[str, Any]:
         """Async update wrapper."""
         try:
-            return await self.api.refresh(force=True)
+            # Not forced: BlinkPy turns a forced refresh into force_cache=True, which
+            # downloads every cached clip and thumbnail again on every poll.
+            return await self.api.refresh()
         except UnauthorizedError as ex:
             raise ConfigEntryAuthFailed("Blink API authorization failed") from ex
 

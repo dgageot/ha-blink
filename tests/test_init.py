@@ -1,10 +1,13 @@
 """Test the Blink init."""
 
 from datetime import timedelta
-from unittest.mock import AsyncMock, MagicMock
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiohttp import ClientError
-from blinkpy.auth import LoginError
+from blinkpy.auth import Auth, LoginError
+from blinkpy.blinkpy import Blink
+from freezegun.api import FrozenDateTimeFactory
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -86,7 +89,7 @@ async def test_scan_interval_controls_coordinator_polling(
     mock_blink_auth_api: MagicMock,
     mock_config_entry: MockConfigEntry,
 ) -> None:
-    """The scan interval option controls both HA and blinkpy polling."""
+    """The scan interval option controls how often Blink is polled."""
     mock_config_entry.add_to_hass(hass)
     hass.config_entries.async_update_entry(
         mock_config_entry, options={CONF_SCAN_INTERVAL: 60}
@@ -97,7 +100,6 @@ async def test_scan_interval_controls_coordinator_polling(
 
     coordinator = mock_config_entry.runtime_data
     assert coordinator.update_interval == timedelta(seconds=60)
-    assert mock_blink_api.refresh_rate == 60
 
 
 async def test_default_scan_interval_is_unchanged(
@@ -224,3 +226,110 @@ async def test_hardware_id_is_stable_across_reloads(
 
     entry = hass.config_entries.async_get_entry(mock_config_entry.entry_id)
     assert entry.data["hardware_id"] == hardware_id == HARDWARE_ID
+
+
+async def _setup_with_real_auth(
+    hass: HomeAssistant, entry: MockConfigEntry, mock_blink_api: MagicMock
+) -> Auth:
+    """Set up the entry with blinkpy's own Auth, which owns the dict it exposes."""
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return mock_blink_api.auth
+
+
+async def test_every_token_refresh_is_stored(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    mock_blink_api: MagicMock,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Every refreshed token reaches the disk, not only the first one."""
+    auth = await _setup_with_real_auth(hass, mock_config_entry, mock_blink_api)
+
+    for token in ("first", "second", "third"):
+        auth.refresh_token = token
+        auth.callback()
+        # What a restart would read back.
+        await hass.config_entries._store.async_save(hass.config_entries._data_to_save())
+        assert mock_config_entry.data["refresh_token"] == token
+
+        # Blinkpy goes on changing its own dict: the entry must not follow.
+        auth.data["refresh_token"] = "in memory only"
+        assert mock_config_entry.data["refresh_token"] == token
+
+
+async def test_token_renewed_at_startup_is_stored(
+    hass: HomeAssistant,
+    mock_blink_api: MagicMock,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Blinkpy renews the token on start without telling anybody."""
+
+    async def _start() -> bool:
+        mock_blink_api.auth.refresh_token = "renewed"
+        return True
+
+    mock_blink_api.start = AsyncMock(side_effect=_start)
+
+    await _setup_with_real_auth(hass, mock_config_entry, mock_blink_api)
+
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    assert mock_config_entry.data["refresh_token"] == "renewed"
+
+
+async def test_token_renewed_by_a_failed_setup_is_stored(
+    hass: HomeAssistant,
+    mock_blink_api: MagicMock,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """The next attempt must not log in with a token this one already used."""
+
+    async def _start() -> bool:
+        mock_blink_api.auth.refresh_token = "renewed"
+        raise TimeoutError
+
+    mock_blink_api.start = AsyncMock(side_effect=_start)
+
+    await _setup_with_real_auth(hass, mock_config_entry, mock_blink_api)
+
+    assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
+    assert mock_config_entry.data["refresh_token"] == "renewed"
+
+
+async def test_polls_are_never_skipped_nor_forced(
+    hass: HomeAssistant,
+    mock_blink_auth_api: MagicMock,
+    mock_config_entry: MockConfigEntry,
+    sync_module: MagicMock,
+    camera: MagicMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Every refresh reads Blink, without downloading again what is cached.
+
+    With blinkpy's own Blink: it is the one that skips a refresh that comes too
+    soon, and that turns a forced one into another download of every clip.
+    """
+
+    async def _start(blink: Blink) -> bool:
+        blink.available = True
+        blink.sync = {sync_module.name: sync_module}
+        blink.cameras = {camera.name: camera}
+        return True
+
+    mock_config_entry.add_to_hass(hass)
+    with (
+        patch.object(Blink, "start", autospec=True, side_effect=_start),
+        patch.object(Blink, "get_homescreen", AsyncMock()),
+    ):
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+        assert sync_module.refresh.await_count == 1
+
+        # The confirmation of a command comes seconds after a poll.
+        freezer.tick(5)
+        await mock_config_entry.runtime_data.async_refresh()
+        assert sync_module.refresh.await_count == 2
+
+    for call in sync_module.refresh.await_args_list:
+        assert not call.kwargs.get("force_cache")

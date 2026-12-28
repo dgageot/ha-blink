@@ -110,8 +110,12 @@ def blink_auth_api_fixture() -> MagicMock:
     """Set up Blink API fixture."""
     mock_blink_auth_api = create_autospec(blinkpy.auth.Auth, instance=True)
 
-    with patch("custom_components.blink.Auth", autospec=True) as class_mock:
-        class_mock.return_value = mock_blink_auth_api
+    def _auth(login_data, **kwargs) -> MagicMock:
+        """Hand the login data back as login_attributes, like blinkpy does."""
+        mock_blink_auth_api.login_attributes = login_data
+        return mock_blink_auth_api
+
+    with patch("custom_components.blink.Auth", autospec=True, side_effect=_auth):
         yield mock_blink_auth_api
 
 
@@ -126,6 +130,7 @@ def mock_config_fixture():
             "hardware_id": HARDWARE_ID,
             "uid": "BlinkCamera_e1233333e2-0909-09cd-777a-123456789012",
             "token": "A_token",
+            "refresh_token": "A_refresh_token",
             "unique_id": "an_email@email.com",
             "host": "u034.immedia-semi.com",
             "region_id": "u034",
