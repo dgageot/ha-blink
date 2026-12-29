@@ -1,0 +1,192 @@
+"""Exercise Live View through HA's real camera, websocket and HLS components."""
+
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import timedelta
+from io import BytesIO
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import av
+from blinkpy.auth import UnauthorizedError
+import pytest
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
+from pytest_homeassistant_custom_component.typing import WebSocketGenerator
+from pytest_socket import socket_allow_hosts
+
+from homeassistant.components.camera import (
+    CameraEntityFeature,
+    async_get_stream_source,
+    async_request_stream,
+)
+from homeassistant.components.stream.const import OUTPUT_STARTUP_TIMEOUT
+from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
+
+ENTITY = "camera.camera_1"
+
+
+@pytest.fixture(autouse=True)
+async def setup_camera(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_blink_api: MagicMock,
+    mock_blink_auth_api: MagicMock,
+    socket_enabled: None,
+) -> None:
+    socket_allow_hosts(["127.0.0.1"], allow_unix_socket=True)
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+
+def _mpegts() -> bytes:
+    """Generate H.264 transport packets without a camera or external executable."""
+    data = BytesIO()
+    with av.open(data, "w", format="mpegts") as mux:
+        video = mux.add_stream("libx264", rate=10)
+        video.width, video.height = 160, 96
+        video.gop_size = 10
+        video.options = {"preset": "ultrafast", "tune": "zerolatency"}
+        for i in range(200):
+            frame = av.VideoFrame(160, 96, "yuv420p")
+            for plane in frame.planes:
+                plane.update(bytes([i]) * plane.buffer_size)
+            mux.mux(video.encode(frame))
+        mux.mux(video.encode())
+    return data.getvalue()
+
+
+async def test_live_hls(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    camera: MagicMock,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Follow Maison's negotiation and decode an actual fMP4 segment."""
+    video = await hass.async_add_executor_job(_mpegts)
+    closed = asyncio.Event()
+
+    async def packets():
+        yield video
+        await asyncio.Event().wait()
+
+    @asynccontextmanager
+    async def liveview():
+        try:
+            yield MagicMock(iter_mpegts=packets)
+        finally:
+            closed.set()
+
+    camera.liveview.side_effect = liveview
+    state = hass.states.get(ENTITY)
+    assert state.attributes["brand"] == "Blink"
+    assert state.attributes["supported_features"] & CameraEntityFeature.STREAM
+    ws = await hass_ws_client(hass)
+
+    async def command(kind):
+        await ws.send_json_auto_id({"type": kind, "entity_id": ENTITY})
+        return await ws.receive_json()
+
+    assert not (await command("camera/webrtc/get_client_config"))["success"]
+    assert (await command("camera/capabilities"))["result"][
+        "frontend_stream_types"
+    ] == ["hls"]
+    source = await async_get_stream_source(hass, ENTITY)
+    camera.liveview.assert_not_called()
+    async with asyncio.timeout(10):
+        url = (await command("camera/stream"))["result"]["url"]
+        assert url.startswith("/api/hls/")
+        assert (await command("camera/stream"))["result"]["url"] == url
+        base = url.rsplit("/", 1)[0] + "/"
+        master = await (await ws.client.get(url)).text()
+        assert "playlist.m3u8" in master
+        playlist = await (await ws.client.get(base + "playlist.m3u8")).text()
+        segment = next(line for line in playlist.splitlines() if line.endswith(".m4s"))
+        header = await (await ws.client.get(base + "init.mp4")).read()
+        media = await (await ws.client.get(base + segment)).read()
+        with av.open(BytesIO(header + media)) as stream:
+            assert next(stream.decode(video=0)).width == 160
+        camera.liveview.assert_called_once()
+        assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+        assert closed.is_set()
+        assert not Path(source.removeprefix("unix:")).exists()
+
+
+async def test_disconnect_and_reopen(hass: HomeAssistant, camera: MagicMock) -> None:
+    """Reusing HA's cached source creates a fresh command after a disconnect."""
+    ended = asyncio.Event()
+
+    async def packets():
+        yield b"video"
+        await asyncio.Event().wait()
+
+    @asynccontextmanager
+    async def liveview():
+        try:
+            yield MagicMock(iter_mpegts=packets)
+        finally:
+            ended.set()
+
+    camera.liveview.side_effect = liveview
+    sources = await asyncio.gather(
+        *(async_get_stream_source(hass, ENTITY) for _ in range(2))
+    )
+    assert sources[0] == sources[1]
+    path = sources[0].removeprefix("unix:")
+    async with asyncio.timeout(3):
+        for _ in range(2):
+            ended.clear()
+            reader, writer = await asyncio.open_unix_connection(path)
+            assert await reader.readexactly(5) == b"video"
+            writer.close()
+            await writer.wait_closed()
+            await ended.wait()
+    assert camera.liveview.call_count == 2
+
+
+async def test_unauthorized(
+    hass: HomeAssistant,
+    camera: MagicMock,
+    mock_config_entry: MockConfigEntry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An expired Blink session requests reauthentication, not a blank video."""
+    reauth = MagicMock()
+    monkeypatch.setattr(mock_config_entry, "async_start_reauth", reauth)
+    camera.liveview.side_effect = UnauthorizedError()
+    source = await async_get_stream_source(hass, ENTITY)
+    reader, writer = await asyncio.open_unix_connection(source.removeprefix("unix:"))
+    assert await reader.read() == b""
+    writer.close()
+    await writer.wait_closed()
+    reauth.assert_called_once_with(hass)
+
+
+async def test_failed_start_expires(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    camera: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A wake-up without any packets must not keep retrying after viewers leave."""
+    attempted = asyncio.Event()
+
+    def reject():
+        attempted.set()
+        raise NotImplementedError("Unsupported: example://private-url")
+
+    camera.liveview.side_effect = reject
+    ws = await hass_ws_client(hass)
+    async with asyncio.timeout(5):
+        url = await async_request_stream(hass, ENTITY, "hls")
+        await attempted.wait()
+    async_fire_time_changed(
+        hass, dt_util.utcnow() + timedelta(seconds=OUTPUT_STARTUP_TIMEOUT + 1)
+    )
+    await hass.async_block_till_done()
+    assert (await ws.client.get(url)).status == 404
+    assert "private-url" not in caplog.text

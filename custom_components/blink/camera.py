@@ -8,8 +8,10 @@ from blinkpy.auth import UnauthorizedError
 from blinkpy.camera import BlinkCamera as BlinkCameraAPI
 from requests.exceptions import ChunkedEncodingError
 
-from homeassistant.components.camera import Camera
-from homeassistant.core import HomeAssistant
+from homeassistant.components.camera import Camera, CameraEntityFeature
+from homeassistant.components.stream import HLS_PROVIDER
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     HomeAssistantError,
@@ -20,6 +22,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DEFAULT_BRAND, DOMAIN
 from .coordinator import BlinkConfigEntry, BlinkSyncModuleEntity, BlinkUpdateCoordinator
+from .liveview import LiveViewSource
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -47,6 +50,7 @@ class BlinkCamera(BlinkSyncModuleEntity, Camera):
 
     _attr_has_entity_name = True
     _attr_name = None
+    _attr_supported_features = CameraEntityFeature.STREAM
 
     def __init__(
         self, coordinator: BlinkUpdateCoordinator, name, camera: BlinkCameraAPI
@@ -55,6 +59,7 @@ class BlinkCamera(BlinkSyncModuleEntity, Camera):
         super().__init__(coordinator, camera.sync)
         Camera.__init__(self)
         self._camera = camera
+        self._liveview = LiveViewSource(coordinator, camera, self._start_idle_timer)
         self._attr_unique_id = f"{camera.serial}-camera"  # pylint: disable=home-assistant-entity-unique-id-redundant-platform
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, camera.serial)},
@@ -65,6 +70,38 @@ class BlinkCamera(BlinkSyncModuleEntity, Camera):
             model=camera.camera_type,
         )
         _LOGGER.debug("Initialized blink camera %s", self._camera.name)
+
+    @override
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+
+        async def shutdown(_event: Event) -> None:
+            await self._liveview.close()
+
+        self.async_on_remove(
+            self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, shutdown)
+        )
+
+    @override
+    async def async_will_remove_from_hass(self) -> None:
+        await self._liveview.close()
+        if self.stream:
+            self.stream.dynamic_stream_settings.preload_stream = False
+            for provider in self.stream.outputs().values():
+                await self.stream.remove_provider(provider)
+        await super().async_will_remove_from_hass()
+
+    def _start_idle_timer(self) -> None:
+        # HA 2026.8 only starts the timer on the first segment. Without one,
+        # a failed wake-up would retry forever, even after the viewer leaves.
+        # On newer HA start() is already called and is idempotent.
+        if self.stream and (hls := self.stream.outputs().get(HLS_PROVIDER)):
+            hls.idle_timer.start()
+
+    @override
+    async def stream_source(self) -> str:
+        """Provide HA's shared decoder a stable source, not a Blink session URL."""
+        return await self._liveview.source()
 
     @property
     @override

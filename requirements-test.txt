@@ -1,3 +1,6 @@
 pytest-homeassistant-custom-component==0.13.357
 blinkpy==0.26.2
 PyTurboJPEG==1.8.3
+av==17.0.1
+# Match the Bluetooth API patched by the Home Assistant test fixtures.
+habluetooth==6.26.5

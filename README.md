@@ -1,4 +1,4 @@
-# Blink for Home Assistant (auth and arm state fixes)
+# Blink for Home Assistant (Live View, auth and arm state fixes)
 
 Drop-in replacement for the built-in `blink` integration, fixing two bugs that
 are present in Home Assistant core 2026.8. Later core fixes are merged in as well, up to
@@ -6,6 +6,32 @@ are present in Home Assistant core 2026.8. Later core fixes are merged in as wel
 
 It keeps the `blink` domain, so it overrides the built-in integration and your
 existing config entry, devices and entity IDs keep working. Nothing to re-add.
+
+## Live View
+
+Open a camera in Home Assistant or Maison to request live video. BlinkPy opens
+an `immis://` Live View session only when Home Assistant connects its decoder.
+The built-in `stream` integration serves HLS to viewers, sharing one session
+per camera. No extra add-on, public port or Blink credentials on the phone are
+needed. Snapshots still come from Blink's cache.
+
+The first image can take several seconds while the camera wakes and Home
+Assistant prepares the playlist. Blink limits session length; a reconnect can
+interrupt playback. Cameras or accounts that cannot open an IMMI Live View
+can still use snapshots. Two-way talk is not supported.
+
+Keep **Preload stream** off and avoid always-live dashboard cards on battery
+cameras. Home Assistant keeps the stream open briefly after the last viewer
+leaves. Maison only starts Blink video when you open the camera, not while
+browsing the grid.
+
+If startup is slow, you can shorten HLS segments in `configuration.yaml` and
+restart Home Assistant. This optional setting affects **all** HLS cameras:
+
+```yaml
+stream:
+  segment_duration: 2
+```
 
 ## What it fixes
 
