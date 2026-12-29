@@ -63,6 +63,20 @@ def _mpegts() -> bytes:
     return data.getvalue()
 
 
+async def _check_video(client, url: str) -> None:
+    """Decode a full video segment served by HA, not just a playlist URL."""
+    base = url.rsplit("/", 1)[0] + "/"
+    playlist = await (await client.get(base + "playlist.m3u8")).text()
+    assert "#EXT-X-TARGETDURATION:2\n" in playlist
+    segment = next(line for line in playlist.splitlines() if line.endswith(".m4s"))
+    header = await (await client.get(base + "init.mp4")).read()
+    response = await client.get(base + segment)
+    assert response.status == 200
+    media = await response.read()
+    with av.open(BytesIO(header + media)) as stream:
+        assert next(stream.decode(video=0)).width == 160
+
+
 async def test_live_hls(
     hass: HomeAssistant,
     hass_ws_client: WebSocketGenerator,
@@ -106,19 +120,10 @@ async def test_live_hls(
         url = (await command("camera/stream"))["result"]["url"]
         assert url.startswith("/api/hls/")
         assert (await command("camera/stream"))["result"]["url"] == url
-        base = url.rsplit("/", 1)[0] + "/"
         master = await (await ws.client.get(url)).text()
         assert "playlist.m3u8" in master
-        playlist = await (await ws.client.get(base + "playlist.m3u8")).text()
-        assert "#EXT-X-TARGETDURATION:2\n" in playlist
+        await _check_video(ws.client, url)
         assert defaults.min_segment_duration == original_duration
-        segment = next(line for line in playlist.splitlines() if line.endswith(".m4s"))
-        header = await (await ws.client.get(base + "init.mp4")).read()
-        response = await ws.client.get(base + segment)
-        assert response.status == 200
-        media = await response.read()
-        with av.open(BytesIO(header + media)) as stream:
-            assert next(stream.decode(video=0)).width == 160
         camera.liveview.assert_called_once()
         assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
         assert closed.is_set()
@@ -271,4 +276,82 @@ async def test_wake_retry_is_bounded(
     monkeypatch.setattr(relay, "RETRY_DELAY", 0)
     camera.liveview.side_effect = ConnectionResetError()
     assert await _read_source(hass) == b""
+    assert camera.liveview.call_count == 2
+
+
+async def test_dead_start_does_not_leave_the_playlist_waiting(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    camera: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Viewers must not wait for HA's idle timer after both wakes fail."""
+    monkeypatch.setattr(relay, "RETRY_DELAY", 0)
+    camera.liveview.side_effect = ConnectionResetError()
+    ws = await hass_ws_client(hass)
+    url = await async_request_stream(hass, ENTITY, "hls")
+    async with asyncio.timeout(3):
+        assert (await ws.client.get(url)).status == 404
+    assert camera.liveview.call_count == 2
+
+    # The next tap should start a new decoder, not rejoin a dead one.
+    camera.liveview.side_effect = None
+    video = await hass.async_add_executor_job(_mpegts)
+
+    async def packets():
+        yield video
+        await asyncio.Event().wait()
+
+    camera.liveview.return_value.__aenter__.return_value = MagicMock(
+        iter_mpegts=packets
+    )
+    async with asyncio.timeout(5):
+        fresh = await async_request_stream(hass, ENTITY, "hls")
+        assert fresh != url
+        assert "playlist.m3u8" in await (await ws.client.get(fresh)).text()
+        await _check_video(ws.client, fresh)
+    assert camera.liveview.call_count == 3
+
+
+@pytest.mark.parametrize("second_wake", ["video", "silence", "error"])
+async def test_transport_header_then_silence_restarts_decoder(
+    second_wake: str,
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    camera: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One transport packet isn't playable. Recover on the original HLS URL."""
+    monkeypatch.setattr(relay, "PLAYLIST_TIMEOUT", 0.5)
+    monkeypatch.setattr(relay, "RETRY_DELAY", 0)
+    video = await hass.async_add_executor_job(_mpegts)
+    first_closed = asyncio.Event()
+
+    async def packets():
+        if camera.liveview.call_count == 1 or second_wake == "silence":
+            try:
+                yield video[:188]
+                await asyncio.Event().wait()
+            finally:
+                first_closed.set()
+        else:
+            assert first_closed.is_set()
+            if second_wake == "error":
+                raise ConnectionResetError()
+            yield video
+            await asyncio.Event().wait()
+
+    camera.liveview.return_value.__aenter__.return_value = MagicMock(
+        iter_mpegts=packets
+    )
+    ws = await hass_ws_client(hass)
+    url = await async_request_stream(hass, ENTITY, "hls")
+    async with asyncio.timeout(4):
+        response = await ws.client.get(url)
+        if second_wake == "video":
+            assert response.status == 200
+            assert "playlist.m3u8" in await response.text()
+            await _check_video(ws.client, url)
+        else:
+            assert response.status == 404
     assert camera.liveview.call_count == 2

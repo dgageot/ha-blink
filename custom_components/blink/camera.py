@@ -9,7 +9,7 @@ from blinkpy.camera import BlinkCamera as BlinkCameraAPI
 from requests.exceptions import ChunkedEncodingError
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
-from homeassistant.components.stream import HLS_PROVIDER
+from homeassistant.components.stream import HLS_PROVIDER, Stream
 from homeassistant.components.stream.const import SEGMENT_DURATION_ADJUSTER
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, HomeAssistant
@@ -92,10 +92,10 @@ class BlinkCamera(BlinkSyncModuleEntity, Camera):
                 await self.stream.remove_provider(provider)
         await super().async_will_remove_from_hass()
 
-    def _prepare_hls(self) -> None:
+    def _prepare_hls(self) -> Stream | None:
         """Configure just this camera before the first bytes reach the decoder."""
         if not self.stream or not (hls := self.stream.outputs().get(HLS_PROVIDER)):
-            return
+            return None
         # HA waits for a complete segment before serving its master playlist.
         # The muxer and HLS output share a per-stream copy of these settings.
         settings = hls.stream_settings
@@ -107,6 +107,7 @@ class BlinkCamera(BlinkSyncModuleEntity, Camera):
         # a failed wake-up would retry forever, even after the viewer leaves.
         # On newer HA start() is already called and is idempotent.
         hls.idle_timer.start()
+        return self.stream
 
     @override
     async def stream_source(self) -> str:
