@@ -10,6 +10,7 @@ from requests.exceptions import ChunkedEncodingError
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.components.stream import HLS_PROVIDER
+from homeassistant.components.stream.const import SEGMENT_DURATION_ADJUSTER
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import (
@@ -59,7 +60,7 @@ class BlinkCamera(BlinkSyncModuleEntity, Camera):
         super().__init__(coordinator, camera.sync)
         Camera.__init__(self)
         self._camera = camera
-        self._liveview = LiveViewSource(coordinator, camera, self._start_idle_timer)
+        self._liveview = LiveViewSource(coordinator, camera, self._prepare_hls)
         self._attr_unique_id = f"{camera.serial}-camera"  # pylint: disable=home-assistant-entity-unique-id-redundant-platform
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, camera.serial)},
@@ -91,12 +92,21 @@ class BlinkCamera(BlinkSyncModuleEntity, Camera):
                 await self.stream.remove_provider(provider)
         await super().async_will_remove_from_hass()
 
-    def _start_idle_timer(self) -> None:
+    def _prepare_hls(self) -> None:
+        """Configure just this camera before the first bytes reach the decoder."""
+        if not self.stream or not (hls := self.stream.outputs().get(HLS_PROVIDER)):
+            return
+        # HA waits for a complete segment before serving its master playlist.
+        # The muxer and HLS output share a per-stream copy of these settings.
+        settings = hls.stream_settings
+        settings.min_segment_duration = min(
+            settings.min_segment_duration, 2 - SEGMENT_DURATION_ADJUSTER
+        )
+
         # HA 2026.8 only starts the timer on the first segment. Without one,
         # a failed wake-up would retry forever, even after the viewer leaves.
         # On newer HA start() is already called and is idempotent.
-        if self.stream and (hls := self.stream.outputs().get(HLS_PROVIDER)):
-            hls.idle_timer.start()
+        hls.idle_timer.start()
 
     @override
     async def stream_source(self) -> str:

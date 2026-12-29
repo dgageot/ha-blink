@@ -25,13 +25,9 @@ cameras. Home Assistant keeps the stream open briefly after the last viewer
 leaves. Maison only starts Blink video when you open the camera, not while
 browsing the grid.
 
-If startup is slow, you can shorten HLS segments in `configuration.yaml` and
-restart Home Assistant. This optional setting affects **all** HLS cameras:
-
-```yaml
-stream:
-  segment_duration: 2
-```
+Live View targets two-second HLS segments for Blink only. No global `stream:`
+configuration change is needed. The actual segment length depends on how often
+the camera sends a keyframe.
 
 ## What it fixes
 

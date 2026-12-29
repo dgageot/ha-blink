@@ -7,7 +7,8 @@ import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from blinkpy.auth import UnauthorizedError
+from aiohttp import ClientConnectionError
+from blinkpy.auth import BlinkTwoFARequiredError, UnauthorizedError
 from blinkpy.camera import BlinkCamera
 
 from homeassistant.exceptions import HomeAssistantError
@@ -15,6 +16,11 @@ from homeassistant.exceptions import HomeAssistantError
 from .coordinator import BlinkUpdateCoordinator
 
 _LOGGER = logging.getLogger(__name__)
+
+# Leave room for a second wake-up and the first HLS segment inside the
+# decoder's 30-second open timeout.
+FIRST_PACKET_TIMEOUT = 12
+RETRY_DELAY = 1
 
 
 class LiveViewSource:
@@ -94,22 +100,52 @@ class LiveViewSource:
 
     async def _feed(self, writer: asyncio.StreamWriter) -> None:
         """Close the Blink command even on a disconnect before the first frame."""
-        try:
-            async with (
-                self._camera.liveview() as session,
-                aclosing(session.iter_mpegts()) as packets,
-            ):
-                async for packet in packets:
-                    writer.write(packet)
-                    await writer.drain()
-        except UnauthorizedError:
-            self._coordinator.config_entry.async_start_reauth(self._coordinator.hass)
-        except BrokenPipeError, ConnectionResetError:
-            _LOGGER.debug("Live View disconnected for %s", self._camera.name)
-        except Exception as err:
-            # BlinkPy exceptions can include a signed URL. Never log the payload.
-            _LOGGER.warning(
-                "Blink Live View failed for %s (%s)",
-                self._camera.name,
-                type(err).__name__,
-            )
+        # Closing the socket sends HA's worker into a 10s (then 20s, ...)
+        # backoff. Retry a failed wake once on the same socket. Once any bytes
+        # have reached the muxer, HA must handle the timestamp discontinuity.
+        loop = asyncio.get_running_loop()
+        requested = loop.time()
+        for attempt in range(2):
+            started = False
+            try:
+                async with (
+                    asyncio.timeout(FIRST_PACKET_TIMEOUT) as startup,
+                    self._camera.liveview() as session,
+                    aclosing(session.iter_mpegts()) as packets,
+                ):
+                    async for packet in packets:
+                        if not started:
+                            startup.reschedule(None)
+                            started = True
+                            _LOGGER.debug(
+                                "First Live View packet for %s after %.2fs",
+                                self._camera.name,
+                                loop.time() - requested,
+                            )
+                        writer.write(packet)
+                        await writer.drain()
+                if started:
+                    return
+                reason = "empty stream"
+            except UnauthorizedError, BlinkTwoFARequiredError:
+                self._coordinator.config_entry.async_start_reauth(
+                    self._coordinator.hass
+                )
+                return
+            except Exception as err:
+                # BlinkPy exceptions can include a signed URL. Log only the type.
+                reason = type(err).__name__
+                if started and isinstance(err, (BrokenPipeError, ConnectionResetError)):
+                    _LOGGER.debug("Live View disconnected for %s", self._camera.name)
+                    return
+                if started or not isinstance(
+                    err, (ClientConnectionError, OSError, ValueError)
+                ):
+                    break
+            if attempt == 0:
+                _LOGGER.debug(
+                    "Retrying Live View for %s (%s)", self._camera.name, reason
+                )
+                await asyncio.sleep(RETRY_DELAY)
+
+        _LOGGER.warning("Blink Live View failed for %s (%s)", self._camera.name, reason)

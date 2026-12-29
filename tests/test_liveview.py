@@ -22,9 +22,11 @@ from homeassistant.components.camera import (
     async_get_stream_source,
     async_request_stream,
 )
-from homeassistant.components.stream.const import OUTPUT_STARTUP_TIMEOUT
+from homeassistant.components.stream.const import ATTR_SETTINGS, OUTPUT_STARTUP_TIMEOUT
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
+
+from custom_components.blink import liveview as relay
 
 ENTITY = "camera.camera_1"
 
@@ -51,7 +53,8 @@ def _mpegts() -> bytes:
         video.width, video.height = 160, 96
         video.gop_size = 10
         video.options = {"preset": "ultrafast", "tune": "zerolatency"}
-        for i in range(200):
+        # Stay inside HA's five-segment window even at faster than real time.
+        for i in range(60):
             frame = av.VideoFrame(160, 96, "yuv420p")
             for plane in frame.planes:
                 plane.update(bytes([i]) * plane.buffer_size)
@@ -67,6 +70,8 @@ async def test_live_hls(
     mock_config_entry: MockConfigEntry,
 ) -> None:
     """Follow Maison's negotiation and decode an actual fMP4 segment."""
+    defaults = hass.data["stream"][ATTR_SETTINGS]
+    original_duration = defaults.min_segment_duration
     video = await hass.async_add_executor_job(_mpegts)
     closed = asyncio.Event()
 
@@ -105,9 +110,13 @@ async def test_live_hls(
         master = await (await ws.client.get(url)).text()
         assert "playlist.m3u8" in master
         playlist = await (await ws.client.get(base + "playlist.m3u8")).text()
+        assert "#EXT-X-TARGETDURATION:2\n" in playlist
+        assert defaults.min_segment_duration == original_duration
         segment = next(line for line in playlist.splitlines() if line.endswith(".m4s"))
         header = await (await ws.client.get(base + "init.mp4")).read()
-        media = await (await ws.client.get(base + segment)).read()
+        response = await ws.client.get(base + segment)
+        assert response.status == 200
+        media = await response.read()
         with av.open(BytesIO(header + media)) as stream:
             assert next(stream.decode(video=0)).width == 160
         camera.liveview.assert_called_once()
@@ -148,6 +157,20 @@ async def test_disconnect_and_reopen(hass: HomeAssistant, camera: MagicMock) -> 
     assert camera.liveview.call_count == 2
 
 
+async def _read_source(hass: HomeAssistant) -> bytes:
+    """Read one finite decoder connection, including any in-place retry."""
+    source = await async_get_stream_source(hass, ENTITY)
+    async with asyncio.timeout(3):
+        reader, writer = await asyncio.open_unix_connection(
+            source.removeprefix("unix:")
+        )
+        try:
+            return await reader.read()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
 async def test_unauthorized(
     hass: HomeAssistant,
     camera: MagicMock,
@@ -158,12 +181,9 @@ async def test_unauthorized(
     reauth = MagicMock()
     monkeypatch.setattr(mock_config_entry, "async_start_reauth", reauth)
     camera.liveview.side_effect = UnauthorizedError()
-    source = await async_get_stream_source(hass, ENTITY)
-    reader, writer = await asyncio.open_unix_connection(source.removeprefix("unix:"))
-    assert await reader.read() == b""
-    writer.close()
-    await writer.wait_closed()
+    assert await _read_source(hass) == b""
     reauth.assert_called_once_with(hass)
+    camera.liveview.assert_called_once()
 
 
 async def test_failed_start_expires(
@@ -190,3 +210,65 @@ async def test_failed_start_expires(
     await hass.async_block_till_done()
     assert (await ws.client.get(url)).status == 404
     assert "private-url" not in caplog.text
+    camera.liveview.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", ["connection", "empty", "timeout"])
+async def test_failed_wake_retries_before_first_packet(
+    hass: HomeAssistant,
+    camera: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    """Recover without making the decoder reopen or overlapping Live Views."""
+    monkeypatch.setattr(relay, "RETRY_DELAY", 0)
+    monkeypatch.setattr(relay, "FIRST_PACKET_TIMEOUT", 0.1)
+    sessions = []
+
+    async def packets():
+        if camera.liveview.call_count == 1:
+            if failure == "timeout":
+                await asyncio.Event().wait()
+            if failure == "connection":
+                raise ConnectionResetError()
+            return
+        yield b"video"
+
+    @asynccontextmanager
+    async def liveview():
+        sessions.append("start")
+        try:
+            yield MagicMock(iter_mpegts=packets)
+        finally:
+            sessions.append("end")
+
+    camera.liveview.side_effect = liveview
+    assert await _read_source(hass) == b"video"
+    assert sessions == ["start", "end", "start", "end"]
+
+
+async def test_never_splice_a_new_session_into_an_active_stream(
+    hass: HomeAssistant, camera: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only HA's worker can reset the stream timestamps after playback starts."""
+    monkeypatch.setattr(relay, "RETRY_DELAY", 0)
+
+    async def packets():
+        yield b"first"
+        raise ConnectionResetError()
+
+    camera.liveview.return_value.__aenter__.return_value = MagicMock(
+        iter_mpegts=packets
+    )
+    assert await _read_source(hass) == b"first"
+    camera.liveview.assert_called_once()
+
+
+async def test_wake_retry_is_bounded(
+    hass: HomeAssistant, camera: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Let HA apply its normal backoff if the camera remains unreachable."""
+    monkeypatch.setattr(relay, "RETRY_DELAY", 0)
+    camera.liveview.side_effect = ConnectionResetError()
+    assert await _read_source(hass) == b""
+    assert camera.liveview.call_count == 2

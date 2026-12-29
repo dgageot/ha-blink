@@ -33,7 +33,7 @@
     "blinkpy"
   ],
   "requirements": [
-    "blinkpy==0.26.2"
+    "blinkpy==0.27.0"
   ],
-  "version": "0.26.2+arm-auth-fix.2"
+  "version": "0.27.0"
 }
