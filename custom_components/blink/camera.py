@@ -29,6 +29,9 @@ _LOGGER = logging.getLogger(__name__)
 
 PARALLEL_UPDATES = 1
 
+# Shorter parts start sooner still, but stutter as soon as the network does.
+PART_DURATION = 0.5
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -102,6 +105,11 @@ class BlinkCamera(BlinkSyncModuleEntity, Camera):
         settings.min_segment_duration = min(
             settings.min_segment_duration, 2 - SEGMENT_DURATION_ADJUSTER
         )
+        # Players stay two parts behind the live edge, and wait for them to start.
+        # The part timeout keeps its default: a late packet is not a dead camera.
+        if settings.ll_hls and settings.part_target_duration > PART_DURATION:
+            settings.part_target_duration = PART_DURATION
+            settings.hls_advance_part_limit = int(3 / PART_DURATION)
 
         # HA 2026.8 only starts the timer on the first segment. Without one,
         # a failed wake-up would retry forever, even after the viewer leaves.

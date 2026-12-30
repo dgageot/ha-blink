@@ -27,7 +27,8 @@ browsing the grid.
 
 Live View targets two-second HLS segments for Blink only. No global `stream:`
 configuration change is needed. The actual segment length depends on how often
-the camera sends a keyframe.
+the camera sends a keyframe. Low-latency parts last half a second, so players start
+sooner and stay closer to live.
 
 ## What it fixes
 

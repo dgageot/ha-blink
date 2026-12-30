@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
@@ -68,6 +69,7 @@ async def _check_video(client, url: str) -> None:
     base = url.rsplit("/", 1)[0] + "/"
     playlist = await (await client.get(base + "playlist.m3u8")).text()
     assert "#EXT-X-TARGETDURATION:2\n" in playlist
+    assert "#EXT-X-PART-INF:PART-TARGET=0.500\n" in playlist
     segment = next(line for line in playlist.splitlines() if line.endswith(".m4s"))
     header = await (await client.get(base + "init.mp4")).read()
     response = await client.get(base + segment)
@@ -85,7 +87,7 @@ async def test_live_hls(
 ) -> None:
     """Follow Maison's negotiation and decode an actual fMP4 segment."""
     defaults = hass.data["stream"][ATTR_SETTINGS]
-    original_duration = defaults.min_segment_duration
+    original = replace(defaults)
     video = await hass.async_add_executor_job(_mpegts)
     closed = asyncio.Event()
 
@@ -123,7 +125,7 @@ async def test_live_hls(
         master = await (await ws.client.get(url)).text()
         assert "playlist.m3u8" in master
         await _check_video(ws.client, url)
-        assert defaults.min_segment_duration == original_duration
+        assert defaults == original
         camera.liveview.assert_called_once()
         assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
         assert closed.is_set()
